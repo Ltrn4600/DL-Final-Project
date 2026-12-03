@@ -45,3 +45,8 @@ dataset/test/*
 # Experiment CSV is intentionally tracked
 *.csv
 !experiments/experiment_results.csv
+!sample_csv/
+!sample_csv/*.csv
+
+# Streamlit cache
+.streamlit/
