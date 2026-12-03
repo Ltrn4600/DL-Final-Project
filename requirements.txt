@@ -7,3 +7,4 @@ torchvision
 streamlit
 Pillow
 altair
+tensorflow
