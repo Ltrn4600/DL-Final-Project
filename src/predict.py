@@ -124,50 +124,23 @@ def load_trained_model(checkpoint_path=None):
 # =========================================================
 
 def load_preprocessing_parameters(data_path=None):
-    """
-    Load channel_mean and channel_std saved during training
-    preprocessing.
 
-    These parameters must be the same parameters used
-    during model training.
-    """
+    preprocessing_dir = PROJECT_ROOT / "preprocessing"
 
-    if data_path is None:
-        data_path = find_preprocessing_data()
+    mean_path = preprocessing_dir / "channel_mean.npy"
+    std_path = preprocessing_dir / "channel_std.npy"
 
-    data_path = Path(data_path)
-
-    if not data_path.exists():
+    if not mean_path.exists() or not std_path.exists():
         raise FileNotFoundError(
-            f"Preprocessing data not found: {data_path}"
+            "Preprocessing parameters not found."
         )
 
-    data = np.load(data_path)
+    channel_mean = np.load(mean_path).astype(np.float32)
+    channel_std = np.load(std_path).astype(np.float32)
 
-    if "channel_mean" not in data:
-        raise KeyError(
-            "channel_mean is missing from the processed dataset."
-        )
+    if channel_mean.shape != (9,) or channel_std.shape != (9,):
+        raise ValueError("Invalid preprocessing parameter shape.")
 
-    if "channel_std" not in data:
-        raise KeyError(
-            "channel_std is missing from the processed dataset."
-        )
-
-    channel_mean = data["channel_mean"].astype(np.float32)
-    channel_std = data["channel_std"].astype(np.float32)
-
-    if channel_mean.shape != (9,):
-        raise ValueError(
-            f"Unexpected channel_mean shape: {channel_mean.shape}"
-        )
-
-    if channel_std.shape != (9,):
-        raise ValueError(
-            f"Unexpected channel_std shape: {channel_std.shape}"
-        )
-
-    # Prevent division by zero
     channel_std[channel_std == 0] = 1.0
 
     return channel_mean, channel_std
