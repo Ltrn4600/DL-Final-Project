@@ -3,8 +3,8 @@
 TODO: implement checkpoint loading and input preprocessing consistently with
 the training pipeline.
 """
-
 from pathlib import Path
+
 import numpy as np
 import tensorflow as tf
 
@@ -25,18 +25,16 @@ ACTIVITY_CLASSES = [
 NUM_CLASSES = len(ACTIVITY_CLASSES)
 INPUT_SHAPE = (128, 9)
 
-# Project root directory
+# predict.py is stored in the src/ folder.
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
 # =========================================================
-# 2. FIND MODEL AND PREPROCESSING FILE
+# 2. FIND MODEL AND LOAD PREPROCESSING PARAMETERS
 # =========================================================
 
 def find_model_path():
-    """
-    Search for best_model.keras in common project locations.
-    """
+    """Find the trained Keras model in common project locations."""
 
     candidates = [
         PROJECT_ROOT / "models" / "best_model.keras",
@@ -47,37 +45,64 @@ def find_model_path():
     ]
 
     for path in candidates:
-        if path.exists():
+        if path.is_file():
             return path
 
     raise FileNotFoundError(
-        "Trained model not found.\n"
-        "Please place best_model.keras in the models folder "
-        "or update the model path."
+        "Trained model not found. Please place best_model.keras "
+        "inside the project's models/ folder."
     )
 
 
-def find_preprocessing_data():
+def load_preprocessing_parameters():
     """
-    Find the processed dataset containing channel_mean
-    and channel_std.
+    Load the training-set standardization parameters.
+
+    Required files:
+        preprocessing/channel_mean.npy
+        preprocessing/channel_std.npy
     """
 
-    candidates = [
-        PROJECT_ROOT / "uci_har_processed_data.npz",
-        PROJECT_ROOT / "data" / "uci_har_processed_data.npz",
-        PROJECT_ROOT / "dataset" / "uci_har_processed_data.npz",
-    ]
+    preprocessing_dir = PROJECT_ROOT / "preprocessing"
+    mean_path = preprocessing_dir / "channel_mean.npy"
+    std_path = preprocessing_dir / "channel_std.npy"
 
-    for path in candidates:
-        if path.exists():
-            return path
+    if not mean_path.is_file():
+        raise FileNotFoundError(
+            f"Preprocessing mean file not found: {mean_path}"
+        )
 
-    raise FileNotFoundError(
-        "uci_har_processed_data.npz not found.\n"
-        "The prediction pipeline requires channel_mean "
-        "and channel_std from the training preprocessing."
-    )
+    if not std_path.is_file():
+        raise FileNotFoundError(
+            f"Preprocessing standard deviation file not found: {std_path}"
+        )
+
+    channel_mean = np.load(mean_path).astype(np.float32)
+    channel_std = np.load(std_path).astype(np.float32)
+
+    if channel_mean.shape != (9,):
+        raise ValueError(
+            f"Invalid channel_mean shape: {channel_mean.shape}. Expected (9,)."
+        )
+
+    if channel_std.shape != (9,):
+        raise ValueError(
+            f"Invalid channel_std shape: {channel_std.shape}. Expected (9,)."
+        )
+
+    if not np.isfinite(channel_mean).all():
+        raise ValueError("channel_mean contains NaN or infinite values.")
+
+    if not np.isfinite(channel_std).all():
+        raise ValueError("channel_std contains NaN or infinite values.")
+
+    if np.any(channel_std < 0):
+        raise ValueError("channel_std cannot contain negative values.")
+
+    # Prevent division by zero.
+    channel_std[channel_std == 0] = 1.0
+
+    return channel_mean, channel_std
 
 
 # =========================================================
@@ -86,17 +111,13 @@ def find_preprocessing_data():
 
 def load_trained_model(checkpoint_path=None):
     """
-    Load the trained Keras model.
+    Load the existing trained Keras model.
 
-    Parameters
-    ----------
-    checkpoint_path : str or Path, optional
-        Custom model path.
+    Args:
+        checkpoint_path: Optional custom model path.
 
-    Returns
-    -------
-    model : tensorflow.keras.Model
-        Loaded trained model.
+    Returns:
+        A loaded tensorflow.keras.Model.
     """
 
     if checkpoint_path is None:
@@ -104,7 +125,7 @@ def load_trained_model(checkpoint_path=None):
 
     checkpoint_path = Path(checkpoint_path)
 
-    if not checkpoint_path.exists():
+    if not checkpoint_path.is_file():
         raise FileNotFoundError(
             f"Model file not found: {checkpoint_path}"
         )
@@ -114,82 +135,81 @@ def load_trained_model(checkpoint_path=None):
         compile=False
     )
 
+    # Verify that the model matches this project's expected dimensions.
+    expected_input = (None, 128, 9)
+    expected_output = (None, NUM_CLASSES)
+
+    if tuple(model.input_shape) != expected_input:
+        raise ValueError(
+            f"Unexpected model input shape: {model.input_shape}. "
+            f"Expected {expected_input}."
+        )
+
+    if tuple(model.output_shape) != expected_output:
+        raise ValueError(
+            f"Unexpected model output shape: {model.output_shape}. "
+            f"Expected {expected_output}."
+        )
+
     print(f"Model loaded successfully: {checkpoint_path}")
 
     return model
 
 
 # =========================================================
-# 4. LOAD STANDARDIZATION PARAMETERS
+# 4. PREPROCESS SENSOR INPUT
 # =========================================================
 
-def load_preprocessing_parameters(data_path=None):
-
-    preprocessing_dir = PROJECT_ROOT / "preprocessing"
-
-    mean_path = preprocessing_dir / "channel_mean.npy"
-    std_path = preprocessing_dir / "channel_std.npy"
-
-    if not mean_path.exists() or not std_path.exists():
-        raise FileNotFoundError(
-            "Preprocessing parameters not found."
-        )
-
-    channel_mean = np.load(mean_path).astype(np.float32)
-    channel_std = np.load(std_path).astype(np.float32)
-
-    if channel_mean.shape != (9,) or channel_std.shape != (9,):
-        raise ValueError("Invalid preprocessing parameter shape.")
-
-    channel_std[channel_std == 0] = 1.0
-
-    return channel_mean, channel_std
-
-
-# =========================================================
-# 5. PREPROCESS SENSOR INPUT
-# =========================================================
-
-def preprocess_sensor_data(
-    samples,
-    channel_mean,
-    channel_std
-):
+def preprocess_sensor_data(samples, channel_mean, channel_std):
     """
-    Convert sensor input into the model's expected format.
+    Validate and standardize sensor data.
 
-    Expected input:
-        (128, 9)      -> one sample
-        (N, 128, 9)    -> multiple samples
+    Accepted input shapes:
+        (128, 9)       One sample
+        (N, 128, 9)    Multiple samples
 
     Returns:
-        Standardized sensor data with shape (N, 128, 9)
+        Standardized data with shape (N, 128, 9).
     """
 
     samples = np.asarray(samples, dtype=np.float32)
+    channel_mean = np.asarray(channel_mean, dtype=np.float32)
+    channel_std = np.asarray(channel_std, dtype=np.float32)
 
-    # Convert a single sample into batch format
+    if channel_mean.shape != (9,) or channel_std.shape != (9,):
+        raise ValueError(
+            "channel_mean and channel_std must both have shape (9,)."
+        )
+
+    if not np.isfinite(channel_mean).all():
+        raise ValueError("channel_mean contains invalid values.")
+
+    if not np.isfinite(channel_std).all():
+        raise ValueError("channel_std contains invalid values.")
+
+    if np.any(channel_std < 0):
+        raise ValueError("channel_std cannot contain negative values.")
+
+    channel_std = channel_std.copy()
+    channel_std[channel_std == 0] = 1.0
+
+    # Add a batch dimension when a single sample is provided.
     if samples.shape == INPUT_SHAPE:
         samples = np.expand_dims(samples, axis=0)
 
-    if samples.ndim != 3:
+    if samples.ndim != 3 or samples.shape[1:] != INPUT_SHAPE:
         raise ValueError(
-            "Input must have shape (128, 9) or (N, 128, 9). "
-            f"Received: {samples.shape}"
+            "Incorrect sensor input shape. Expected (128, 9) or "
+            f"(N, 128, 9), but received {samples.shape}."
         )
 
-    if samples.shape[1:] != INPUT_SHAPE:
-        raise ValueError(
-            "Incorrect sensor input shape. "
-            f"Expected (N, 128, 9), received {samples.shape}"
-        )
+    if samples.shape[0] == 0:
+        raise ValueError("No sensor samples were provided.")
 
     if not np.isfinite(samples).all():
-        raise ValueError(
-            "Sensor data contains NaN or infinite values."
-        )
+        raise ValueError("Sensor data contains NaN or infinite values.")
 
-    # Standardize using training parameters
+    # Use exactly the same channel-wise parameters as model training.
     samples = (
         samples - channel_mean.reshape(1, 1, 9)
     ) / channel_std.reshape(1, 1, 9)
@@ -198,60 +218,40 @@ def preprocess_sensor_data(
 
 
 # =========================================================
-# 6. PREDICTION
+# 5. PREDICTION
 # =========================================================
 
-def predict(
-    model,
-    samples,
-    channel_mean=None,
-    channel_std=None,
-    preprocessing_data_path=None
-):
+def predict(model, samples, channel_mean=None, channel_std=None):
     """
     Predict human activities from sensor data.
 
-    Parameters
-    ----------
-    model :
-        Loaded Keras model.
+    Args:
+        model: Loaded Keras model.
+        samples: Sensor data with shape (128, 9) or (N, 128, 9).
+        channel_mean: Training-set channel means, shape (9,).
+        channel_std: Training-set channel standard deviations, shape (9,).
 
-    samples :
-        Sensor data with shape (128, 9) or (N, 128, 9).
-
-    channel_mean, channel_std :
-        Optional standardization parameters.
-
-    preprocessing_data_path :
-        Optional path to processed dataset containing
-        channel_mean and channel_std.
-
-    Returns
-    -------
-    dict :
-        Prediction results for a single sample.
-
-    list :
-        Prediction results for multiple samples.
+    Returns:
+        A dictionary for one sample, or a list of dictionaries
+        for multiple samples.
     """
 
-    # Load standardization parameters if not provided
+    # Load saved parameters if either parameter was not supplied.
     if channel_mean is None or channel_std is None:
+        saved_mean, saved_std = load_preprocessing_parameters()
 
-        channel_mean, channel_std = (
-            load_preprocessing_parameters(
-                preprocessing_data_path
-            )
-        )
+        if channel_mean is None:
+            channel_mean = saved_mean
 
-    # Prepare sensor input
+        if channel_std is None:
+            channel_std = saved_std
+
     processed_samples = preprocess_sensor_data(
         samples,
         channel_mean,
         channel_std
     )
 
-    # Run model prediction
     probabilities = model.predict(
         processed_samples,
         verbose=0
@@ -262,22 +262,17 @@ def predict(
     if probabilities.ndim != 2 or probabilities.shape[1] != NUM_CLASSES:
         raise ValueError(
             "Unexpected model output shape: "
-            f"{probabilities.shape}. "
-            "Expected (N, 6)."
+            f"{probabilities.shape}. Expected (N, {NUM_CLASSES})."
         )
 
-    # Convert prediction results into dictionaries
+    if not np.isfinite(probabilities).all():
+        raise ValueError("The model returned invalid prediction values.")
+
     results = []
 
     for sample_probabilities in probabilities:
-
-        predicted_index = int(
-            np.argmax(sample_probabilities)
-        )
-
-        predicted_class = ACTIVITY_CLASSES[
-            predicted_index
-        ]
+        predicted_index = int(np.argmax(sample_probabilities))
+        predicted_class = ACTIVITY_CLASSES[predicted_index]
 
         confidence = float(
             sample_probabilities[predicted_index] * 100
@@ -298,52 +293,27 @@ def predict(
             "probabilities": class_probabilities,
         })
 
-    # Return a dictionary for a single sample
+    # Keep the original interface behaviour for a single sample.
     if len(results) == 1:
         return results[0]
 
-    # Return a list for multiple samples
     return results
 
 
 # =========================================================
-# 7. SIMPLE TEST
+# 6. RESOURCE CHECK
 # =========================================================
 
 if __name__ == "__main__":
-    import numpy as np
+    print("=" * 55)
+    print("HUMAN ACTIVITY RECOGNITION - RESOURCE CHECK")
+    print("=" * 55)
 
     model = load_trained_model()
     channel_mean, channel_std = load_preprocessing_parameters()
 
-    # Load original raw data
-    data_path = PROJECT_ROOT / "uci_har_loaded_data.npz"
-    data = np.load(data_path)
-
-    print("\nAvailable data keys:", data.files)
-
-    # Get one raw test sample
-    X_test = data["X_test"]
-    y_test = data["y_test"]
-
-    sample = X_test[0]
-
-    # Predict
-    result = predict(
-        model=model,
-        samples=sample,
-        channel_mean=channel_mean,
-        channel_std=channel_std
-    )
-
-    print("\n" + "=" * 50)
-    print("TEST PREDICTION")
-    print("=" * 50)
-
-    print("Actual label:", ACTIVITY_CLASSES[int(y_test[0])])
-    print("Predicted:", result["predicted_class"])
-    print("Confidence:", f'{result["confidence"]:.2f}%')
-
-    print("\nProbability for each activity:")
-    for activity, probability in result["probabilities"].items():
-        print(f"{activity}: {probability:.2f}%")
+    print("Model input shape:", model.input_shape)
+    print("Model output shape:", model.output_shape)
+    print("Channel mean shape:", channel_mean.shape)
+    print("Channel std shape:", channel_std.shape)
+    print("All resources loaded successfully.")
