@@ -35,6 +35,8 @@ dataset/test/*
 !dataset/test/.gitkeep
 *.parquet
 *.zip
+*.npz
+*.npy
 
 # Model checkpoints (use Git LFS or external storage if versioning is required)
 *.pt
