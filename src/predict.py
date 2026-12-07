@@ -1,8 +1,4 @@
-"""Inference utilities for trained HAR models.
 
-TODO: implement checkpoint loading and input preprocessing consistently with
-the training pipeline.
-"""
 from pathlib import Path
 
 import numpy as np
@@ -30,29 +26,30 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
 # =========================================================
-# 2. FIND MODEL AND LOAD PREPROCESSING PARAMETERS
+# 2. FIND MODEL PATH
 # =========================================================
 
 def find_model_path():
-    """Find the trained Keras model in common project locations."""
+    """Find the final trained Keras model."""
 
-    candidates = [
-        PROJECT_ROOT / "models" / "best_model.keras",
-        PROJECT_ROOT / "best_model.keras",
-        PROJECT_ROOT / "model_outputs" / "best_model.keras",
-        PROJECT_ROOT / "models" / "best_har_cnn.keras",
-        PROJECT_ROOT / "model_outputs" / "best_har_cnn.keras",
-    ]
-
-    for path in candidates:
-        if path.is_file():
-            return path
-
-    raise FileNotFoundError(
-        "Trained model not found. Please place best_model.keras "
-        "inside the project's models/ folder."
+    model_path = (
+        PROJECT_ROOT
+        / "models"
+        / "best_model"
+        / "best_model.keras"
     )
 
+    if not model_path.is_file():
+        raise FileNotFoundError(
+            f"Trained model not found: {model_path}"
+        )
+
+    return model_path
+
+
+# =========================================================
+# 3. LOAD PREPROCESSING PARAMETERS
+# =========================================================
 
 def load_preprocessing_parameters():
     """
@@ -64,6 +61,7 @@ def load_preprocessing_parameters():
     """
 
     preprocessing_dir = PROJECT_ROOT / "preprocessing"
+
     mean_path = preprocessing_dir / "channel_mean.npy"
     std_path = preprocessing_dir / "channel_std.npy"
 
@@ -91,13 +89,19 @@ def load_preprocessing_parameters():
         )
 
     if not np.isfinite(channel_mean).all():
-        raise ValueError("channel_mean contains NaN or infinite values.")
+        raise ValueError(
+            "channel_mean contains NaN or infinite values."
+        )
 
     if not np.isfinite(channel_std).all():
-        raise ValueError("channel_std contains NaN or infinite values.")
+        raise ValueError(
+            "channel_std contains NaN or infinite values."
+        )
 
     if np.any(channel_std < 0):
-        raise ValueError("channel_std cannot contain negative values.")
+        raise ValueError(
+            "channel_std cannot contain negative values."
+        )
 
     # Prevent division by zero.
     channel_std[channel_std == 0] = 1.0
@@ -106,7 +110,7 @@ def load_preprocessing_parameters():
 
 
 # =========================================================
-# 3. LOAD TRAINED MODEL
+# 4. LOAD TRAINED MODEL
 # =========================================================
 
 def load_trained_model(checkpoint_path=None):
@@ -135,7 +139,7 @@ def load_trained_model(checkpoint_path=None):
         compile=False
     )
 
-    # Verify that the model matches this project's expected dimensions.
+    # Verify model dimensions.
     expected_input = (None, 128, 9)
     expected_output = (None, NUM_CLASSES)
 
@@ -157,7 +161,7 @@ def load_trained_model(checkpoint_path=None):
 
 
 # =========================================================
-# 4. PREPROCESS SENSOR INPUT
+# 5. PREPROCESS SENSOR INPUT
 # =========================================================
 
 def preprocess_sensor_data(samples, channel_mean, channel_std):
@@ -173,8 +177,14 @@ def preprocess_sensor_data(samples, channel_mean, channel_std):
     """
 
     samples = np.asarray(samples, dtype=np.float32)
-    channel_mean = np.asarray(channel_mean, dtype=np.float32)
-    channel_std = np.asarray(channel_std, dtype=np.float32)
+
+    channel_mean = np.asarray(
+        channel_mean, dtype=np.float32
+    )
+
+    channel_std = np.asarray(
+        channel_std, dtype=np.float32
+    )
 
     if channel_mean.shape != (9,) or channel_std.shape != (9,):
         raise ValueError(
@@ -193,7 +203,7 @@ def preprocess_sensor_data(samples, channel_mean, channel_std):
     channel_std = channel_std.copy()
     channel_std[channel_std == 0] = 1.0
 
-    # Add a batch dimension when a single sample is provided.
+    # Add batch dimension for a single sample.
     if samples.shape == INPUT_SHAPE:
         samples = np.expand_dims(samples, axis=0)
 
@@ -207,9 +217,11 @@ def preprocess_sensor_data(samples, channel_mean, channel_std):
         raise ValueError("No sensor samples were provided.")
 
     if not np.isfinite(samples).all():
-        raise ValueError("Sensor data contains NaN or infinite values.")
+        raise ValueError(
+            "Sensor data contains NaN or infinite values."
+        )
 
-    # Use exactly the same channel-wise parameters as model training.
+    # Apply the same normalization parameters used during training.
     samples = (
         samples - channel_mean.reshape(1, 1, 9)
     ) / channel_std.reshape(1, 1, 9)
@@ -218,7 +230,7 @@ def preprocess_sensor_data(samples, channel_mean, channel_std):
 
 
 # =========================================================
-# 5. PREDICTION
+# 6. PREDICTION
 # =========================================================
 
 def predict(model, samples, channel_mean=None, channel_std=None):
@@ -236,7 +248,7 @@ def predict(model, samples, channel_mean=None, channel_std=None):
         for multiple samples.
     """
 
-    # Load saved parameters if either parameter was not supplied.
+    # Load saved parameters if either parameter is missing.
     if channel_mean is None or channel_std is None:
         saved_mean, saved_std = load_preprocessing_parameters()
 
@@ -266,12 +278,18 @@ def predict(model, samples, channel_mean=None, channel_std=None):
         )
 
     if not np.isfinite(probabilities).all():
-        raise ValueError("The model returned invalid prediction values.")
+        raise ValueError(
+            "The model returned invalid prediction values."
+        )
 
     results = []
 
     for sample_probabilities in probabilities:
-        predicted_index = int(np.argmax(sample_probabilities))
+
+        predicted_index = int(
+            np.argmax(sample_probabilities)
+        )
+
         predicted_class = ACTIVITY_CLASSES[predicted_index]
 
         confidence = float(
@@ -293,7 +311,7 @@ def predict(model, samples, channel_mean=None, channel_std=None):
             "probabilities": class_probabilities,
         })
 
-    # Keep the original interface behaviour for a single sample.
+    # Return a dictionary for a single sample.
     if len(results) == 1:
         return results[0]
 
@@ -301,19 +319,23 @@ def predict(model, samples, channel_mean=None, channel_std=None):
 
 
 # =========================================================
-# 6. RESOURCE CHECK
+# 7. RESOURCE CHECK
 # =========================================================
 
 if __name__ == "__main__":
+
     print("=" * 55)
     print("HUMAN ACTIVITY RECOGNITION - RESOURCE CHECK")
     print("=" * 55)
 
     model = load_trained_model()
+
     channel_mean, channel_std = load_preprocessing_parameters()
 
-    print("Model input shape:", model.input_shape)
+    print("\nModel input shape:", model.input_shape)
     print("Model output shape:", model.output_shape)
+
     print("Channel mean shape:", channel_mean.shape)
     print("Channel std shape:", channel_std.shape)
-    print("All resources loaded successfully.")
+
+    print("\nAll resources loaded successfully!")
